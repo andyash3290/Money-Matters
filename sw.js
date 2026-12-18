@@ -1,4 +1,4 @@
-const CACHE_NAME = 'expense-dashboard-v7';
+const CACHE_NAME = 'expense-dashboard-v9';
 const SHELL_FILES = [
   './index.html',
   './styles.css',
@@ -9,6 +9,7 @@ const SHELL_FILES = [
   './budget.js',
   './scan.js',
   './prices.js',
+  './statement.js',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png'

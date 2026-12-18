@@ -17,6 +17,9 @@ function makeLocalStore(key, seed) {
   return {
     subscribe(cb) { subscribers.push(cb); cb(items.slice()); return () => { const i = subscribers.indexOf(cb); if (i>=0) subscribers.splice(i,1); }; },
     add(obj) { const withId = {...obj, id: obj.id || ('id' + Date.now() + Math.floor(Math.random()*100000))}; items.push(withId); persist(); notify(); return withId.id; },
+    // Bulk insert with a single persist/notify, so a 300-row statement import
+    // doesn't re-render the dashboard 300 times.
+    addMany(objs) { const ids = objs.map((obj, i) => { const withId = {...obj, id: obj.id || ('id' + Date.now() + '_' + i + '_' + Math.floor(Math.random()*100000))}; items.push(withId); return withId.id; }); persist(); notify(); return ids; },
     update(id, patch) { const i = items.findIndex(x => x.id === id); if (i>=0) { items[i] = {...items[i], ...patch}; persist(); notify(); } },
     remove(id) { items = items.filter(x => x.id !== id); persist(); notify(); },
     replaceAll(newItems) { items = newItems; persist(); notify(); },
@@ -86,6 +89,21 @@ async function buildCloudAdapter() {
       async add(obj) {
         const ref = await fsMod.addDoc(collectionFor(name), obj);
         return ref.id;
+      },
+      // Bulk insert in batched writes (Firestore caps a batch at 500 operations).
+      async addMany(objs) {
+        const colRef = collectionFor(name);
+        const ids = [];
+        for (let i = 0; i < objs.length; i += 450) {
+          const batch = fsMod.writeBatch(db);
+          objs.slice(i, i + 450).forEach(obj => {
+            const ref = fsMod.doc(colRef);
+            batch.set(ref, obj);
+            ids.push(ref.id);
+          });
+          await batch.commit();
+        }
+        return ids;
       },
       async update(id, patch) {
         await fsMod.updateDoc(fsMod.doc(collectionFor(name), id), patch);

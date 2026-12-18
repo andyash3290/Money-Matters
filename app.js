@@ -4,6 +4,9 @@ import { DEFAULT_BUDGET_CONFIG, mergeBudgetConfig, effectiveBucket, effectivePer
          subCapSpend, computeAlerts, detectRecurring, computeProjection, computeCards } from './budget.js';
 import { ocrImage, parseSmsText, fingerprintOf } from './scan.js';
 import { fetchPriceAED } from './prices.js';
+import { readStatementFile, detectHeaderRow, guessMapping, headerSignature, guessDateOrder, guessSpendSign,
+         parseStatementRows, buildHistoryIndex, suggestCategory, merchantKey, statementFingerprint,
+         looksLikeCardPayment, looksLikeRefund, tidyDescription } from './statement.js';
 
 const THEME_KEY = 'expenseDashboard_theme';
 const PALETTE = ['#6366f1','#06b6d4','#f59e0b','#ef4444','#10b981','#8b5cf6','#ec4899','#14b8a6','#f97316','#3b82f6','#84cc16','#a855f7','#eab308','#0ea5e9','#f43f5e','#22c55e'];
@@ -1591,6 +1594,290 @@ function insertScanCandidates(){
   if (added) alert(`Added ${added} transaction(s).`);
 }
 
+// ---------- Statement import (Excel / CSV) ----------
+
+let stmt = null;      // { fileName, sheets, sheetIdx, headerRow, mapping, dateOrder, spendSign, method, rows, filter }
+
+const STMT_TYPES = [['expense','Expense'], ['refund','Refund'], ['income','Income'], ['cardpayment','Card payment']];
+const STMT_SOURCE_LABEL = { rule:'your rule', history:'your history', keyword:'common merchant', same:'same merchant', manual:'you' };
+
+function importProfiles(){ return settingsGet('importProfiles') || []; }
+
+function openStatementImport(){
+  stmt = null;
+  document.getElementById('stmtFile').value = '';
+  document.getElementById('stmtProgress').textContent = '';
+  document.getElementById('stmtMap').classList.add('hidden');
+  document.getElementById('stmtReview').classList.add('hidden');
+  document.getElementById('stmtInsertBtn').classList.add('hidden');
+  document.getElementById('stmtOverlay').classList.remove('hidden');
+}
+
+async function loadStatementFile(file){
+  const progress = document.getElementById('stmtProgress');
+  progress.textContent = 'Reading file…';
+  try {
+    const { sheets } = await readStatementFile(file);
+    stmt = { fileName: file.name, sheets, sheetIdx: 0, filter: 'all' };
+    // Pick the sheet with the most rows that look like a statement.
+    let bestRows = -1;
+    sheets.forEach((s, i) => { if (s.rows.length > bestRows) { bestRows = s.rows.length; stmt.sheetIdx = i; } });
+    setupStatementSheet();
+    progress.textContent = '';
+  } catch (e) {
+    progress.textContent = 'Could not read this file: ' + e.message;
+  }
+}
+
+// Detect header row + column mapping for the current sheet, reusing a saved
+// layout when this bank's headers have been seen before.
+function setupStatementSheet(){
+  const rows = stmt.sheets[stmt.sheetIdx].rows;
+  stmt.headerRow = detectHeaderRow(rows);
+  const headers = rows[stmt.headerRow] || [];
+  const saved = importProfiles().find(p => p.sig === headerSignature(headers));
+  stmt.profileFound = !!saved;
+  stmt.mapping = saved ? { ...saved.mapping } : guessMapping(headers);
+  stmt.dateOrder = saved ? saved.dateOrder : guessDateOrder(rows.slice(stmt.headerRow + 1).map(r => r[stmt.mapping.date]));
+  stmt.spendSign = saved ? saved.spendSign : (stmt.mapping.amount >= 0 ? guessSpendSign(rows, stmt.headerRow, stmt.mapping.amount) : 'negative');
+  stmt.method = saved ? (saved.method || '') : '';
+  renderStatementMapping();
+  buildStatementRows();
+}
+
+function renderStatementMapping(){
+  const rows = stmt.sheets[stmt.sheetIdx].rows;
+  const headers = rows[stmt.headerRow] || [];
+  const width = Math.max(...rows.slice(stmt.headerRow, stmt.headerRow + 20).map(r => r.length), headers.length);
+  const colName = i => String.fromCharCode(65 + (i % 26)) + (i >= 26 ? Math.floor(i / 26) : '');
+  const colOpts = sel => `<option value="-1">— none —</option>` + Array.from({ length: width }, (_, i) =>
+    `<option value="${i}" ${i === sel ? 'selected' : ''}>${colName(i)}: ${escapeHtml(String(headers[i] ?? '').slice(0, 28) || '(blank)')}</option>`).join('');
+  const methods = [...new Set([...transactions.map(t => t.method).filter(Boolean), ...cardMap.map(c => c.method)])].sort();
+  const m = stmt.mapping;
+  const singleAmount = m.amount >= 0 && !(m.debit >= 0 || m.credit >= 0);
+  document.getElementById('stmtMap').innerHTML = `
+    ${stmt.profileFound ? `<div class="hint-block">${icon('check')} Using the column layout you saved last time for this bank.</div>` : ''}
+    <div class="stmt-map-grid">
+      ${stmt.sheets.length > 1 ? `<label>Sheet<select data-k="sheetIdx">${stmt.sheets.map((s, i) => `<option value="${i}" ${i === stmt.sheetIdx ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}</select></label>` : ''}
+      <label>Header row<input type="number" min="1" max="${rows.length}" data-k="headerRow" value="${stmt.headerRow + 1}"></label>
+      <label>Date<select data-k="date">${colOpts(m.date)}</select></label>
+      <label>Description<select data-k="description">${colOpts(m.description)}</select></label>
+      <label>Amount<select data-k="amount">${colOpts(m.amount)}</select></label>
+      <label>Debit (money out)<select data-k="debit">${colOpts(m.debit)}</select></label>
+      <label>Credit (money in)<select data-k="credit">${colOpts(m.credit)}</select></label>
+      <label>Dr/Cr column<select data-k="drcr">${colOpts(m.drcr)}</select></label>
+      <label>Date format<select data-k="dateOrder"><option value="dmy" ${stmt.dateOrder === 'dmy' ? 'selected' : ''}>Day first (31/12/2026)</option><option value="mdy" ${stmt.dateOrder === 'mdy' ? 'selected' : ''}>Month first (12/31/2026)</option></select></label>
+      ${singleAmount && m.drcr < 0 ? `<label>Spending is shown as<select data-k="spendSign"><option value="negative" ${stmt.spendSign === 'negative' ? 'selected' : ''}>Negative amounts</option><option value="positive" ${stmt.spendSign === 'positive' ? 'selected' : ''}>Positive amounts</option></select></label>` : ''}
+      <label>Paid with (account / card)<input type="text" list="stmtMethodList" data-k="method" value="${escapeAttr(stmt.method)}" placeholder="e.g. RAK Bank CC"><datalist id="stmtMethodList">${methods.map(x => `<option value="${escapeAttr(x)}">`).join('')}</datalist></label>
+    </div>`;
+  document.getElementById('stmtMap').classList.remove('hidden');
+}
+
+function onStatementMappingChange(e){
+  const k = e.target.dataset.k;
+  if (!k || !stmt) return;
+  const v = e.target.value;
+  if (k === 'sheetIdx') { stmt.sheetIdx = Number(v); setupStatementSheet(); return; }
+  if (k === 'headerRow') {
+    const n = Math.max(1, Math.min(Number(v) || 1, stmt.sheets[stmt.sheetIdx].rows.length));
+    stmt.headerRow = n - 1;
+    stmt.mapping = guessMapping(stmt.sheets[stmt.sheetIdx].rows[stmt.headerRow] || []);
+    renderStatementMapping();
+  } else if (k === 'dateOrder' || k === 'spendSign') stmt[k] = v;
+  else if (k === 'method') { stmt.method = v; return; }  // applied on insert; nothing to re-parse
+  else {
+    stmt.mapping[k] = Number(v);
+    renderStatementMapping();
+  }
+  buildStatementRows();
+}
+
+// Turn the sheet into review rows: parse, de-duplicate, suggest categories.
+function buildStatementRows(){
+  const rows = stmt.sheets[stmt.sheetIdx].rows;
+  const { candidates, skipped } = parseStatementRows(rows, stmt);
+  stmt.skipped = skipped;
+  const cats = allExpenseCategories();
+  const history = buildHistoryIndex(transactions);
+  const fpExisting = new Set(transactions.map(t => t.fingerprint).filter(Boolean));
+  // Manual entries that a statement row might duplicate: matched one-to-one on
+  // amount, within two days (card statements post a day or two late).
+  const manualPool = transactions.filter(t => !t.fingerprint && (t.type === 'expense' || t.type === 'cardpayment' || t.type === 'income'));
+  const usedManual = new Set();
+  const dayDiff = (a, b) => Math.abs((new Date(a) - new Date(b)) / 86400000);
+  const occ = new Map();
+
+  stmt.rows = candidates.map(c => {
+    const baseFp = statementFingerprint(c, 0);
+    const n = occ.get(baseFp) || 0; occ.set(baseFp, n + 1);
+    const fp = statementFingerprint(c, n);
+    let type = 'expense';
+    if (c.direction === 'out' && looksLikeCardPayment(c.description)) type = 'cardpayment';
+    else if (c.direction === 'in') {
+      if (looksLikeCardPayment(c.description)) type = 'cardpayment';
+      else if (looksLikeRefund(c.description)) type = 'refund';
+      else type = 'income';
+    }
+    const sug = suggestCategory(c.description, { vendorRules, history, categories: cats });
+    const dup = fpExisting.has(fp);
+    let possibleDup = null;
+    if (!dup) {
+      const wantType = type === 'refund' ? 'expense' : type;
+      const wantAmt = type === 'refund' ? -c.amount : c.amount;
+      const hit = manualPool.find(t => !usedManual.has(t.id) && t.type === wantType &&
+        Math.abs(Number(t.amount) - wantAmt) < 0.01 && dayDiff(t.date, c.date) <= 2);
+      if (hit) { usedManual.add(hit.id); possibleDup = hit; }
+    }
+    // Money in is unselected by default except refunds: salary and card
+    // payments are usually already logged by hand.
+    const use = !dup && !possibleDup && (type === 'expense' || type === 'refund');
+    return {
+      ...c, fp, type, use, dup, possibleDup,
+      raw: c.description,
+      key: merchantKey(c.description, 3),
+      desc: tidyDescription(c.description),
+      category: sug.category || '',
+      source: sug.source, detail: sug.detail,
+      remember: false,
+    };
+  });
+  stmt.filter = 'all';
+  renderStatementReview();
+}
+
+function stmtNeedsCategory(r){ return (r.type === 'expense' || r.type === 'refund') && !r.category; }
+
+function renderStatementReview(){
+  const rows = stmt.rows;
+  const cats = allExpenseCategories();
+  const count = f => rows.filter(f).length;
+  const nExp = count(r => r.type === 'expense' || r.type === 'refund');
+  const bySrc = s => count(r => (r.type === 'expense' || r.type === 'refund') && r.category && r.source === s);
+  const nNeed = count(stmtNeedsCategory);
+  const nDup = count(r => r.dup || r.possibleDup);
+  const nIn = count(r => r.direction === 'in');
+  const selected = rows.filter(r => r.use);
+  const selTotal = selected.reduce((s, r) => s + (r.type === 'refund' ? -r.amount : r.type === 'expense' ? r.amount : 0), 0);
+
+  document.getElementById('stmtSummary').innerHTML = rows.length ? `
+    <div class="stmt-stats">
+      <span><b>${rows.length}</b> rows</span>
+      <span><b>${nExp - nNeed}</b> of ${nExp} spends categorised
+        <span class="hint">(${bySrc('history') + bySrc('same')} from your history · ${bySrc('rule')} rules · ${bySrc('keyword')} common merchants${bySrc('manual') ? ` · ${bySrc('manual')} by you` : ''})</span></span>
+      ${nNeed ? `<span class="warn"><b>${nNeed}</b> need a category</span>` : ''}
+      ${nDup ? `<span class="warn"><b>${nDup}</b> already recorded / possible duplicates</span>` : ''}
+      ${stmt.skipped ? `<span class="hint">${stmt.skipped} non-transaction lines skipped</span>` : ''}
+    </div>
+    <div class="stmt-filters">
+      ${[['all', `All (${rows.length})`], ['need', `Needs category (${nNeed})`], ['dup', `Duplicates (${nDup})`], ['in', `Money in (${nIn})`]]
+        .map(([k, l]) => `<button type="button" data-f="${k}" class="${stmt.filter === k ? 'active' : ''}">${l}</button>`).join('')}
+    </div>` : `<div class="empty">No transactions found with this column mapping. Check the header row and the Date / Amount columns above.</div>`;
+
+  const visible = rows.map((r, i) => [r, i]).filter(([r]) =>
+    stmt.filter === 'need' ? stmtNeedsCategory(r) :
+    stmt.filter === 'dup' ? (r.dup || r.possibleDup) :
+    stmt.filter === 'in' ? r.direction === 'in' : true);
+
+  document.getElementById('stmtTable').innerHTML = rows.length ? `
+    <thead><tr>
+      <th><input type="checkbox" id="stmtAll" title="Select all shown" ${visible.length && visible.every(([r]) => r.use) ? 'checked' : ''}></th>
+      <th>Date</th><th>Description</th><th class="num">Amount</th><th>Type</th><th>Category</th><th title="Always file this merchant under this category">Always</th>
+    </tr></thead>
+    <tbody>${visible.map(([r, i]) => {
+      const isSpend = r.type === 'expense' || r.type === 'refund';
+      const flag = r.dup ? `<span class="dup-badge">${icon('alert')} already imported</span>`
+        : r.possibleDup ? `<span class="dup-badge" title="${escapeAttr(r.possibleDup.description)} · ${escapeAttr(r.possibleDup.date)}">${icon('alert')} matches “${escapeHtml(r.possibleDup.description || r.possibleDup.category)}” on ${escapeHtml(r.possibleDup.date)}</span>` : '';
+      return `<tr data-i="${i}" class="${r.use ? '' : 'off'} ${isSpend && !r.category ? 'need' : ''}">
+        <td><input type="checkbox" class="st-use" ${r.use ? 'checked' : ''}></td>
+        <td class="nowrap">${escapeHtml(r.date)}</td>
+        <td><input type="text" class="st-desc" value="${escapeAttr(r.desc)}"><div class="stmt-raw hint" title="${escapeAttr(r.raw)}">${escapeHtml(r.raw)}</div>${flag}</td>
+        <td class="num nowrap ${r.direction === 'in' ? 'in' : ''}">${r.direction === 'in' ? '+' : ''}${fmtMoney(r.amount)}</td>
+        <td><select class="st-type">${STMT_TYPES.map(([v, l]) => `<option value="${v}" ${v === r.type ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+        <td>${isSpend ? `<select class="st-cat"><option value="">— choose —</option>${cats.map(c => `<option value="${escapeAttr(c)}" ${c === r.category ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}</select>
+          ${r.category && r.source ? `<div class="stmt-src src-${r.source}" title="${escapeAttr(r.detail || '')}">${STMT_SOURCE_LABEL[r.source] || ''}</div>` : ''}` : `<span class="hint">${r.type === 'income' ? 'Income' : 'Card Payment'}</span>`}</td>
+        <td>${isSpend ? `<input type="checkbox" class="st-remember" ${r.remember ? 'checked' : ''} ${r.category ? '' : 'disabled'}>` : ''}</td>
+      </tr>`;
+    }).join('')}</tbody>` : '';
+
+  const btn = document.getElementById('stmtInsertBtn');
+  btn.textContent = `Add ${selected.length} transaction${selected.length === 1 ? '' : 's'}` + (selTotal ? ` · ${fmtMoney(selTotal)} spend` : '');
+  btn.classList.toggle('hidden', !rows.length);
+  btn.disabled = !selected.length;
+  document.getElementById('stmtReview').classList.remove('hidden');
+}
+
+function onStatementTableEvent(e){
+  const t = e.target;
+  if (t.id === 'stmtAll' && e.type === 'change') {
+    const want = t.checked;
+    document.querySelectorAll('#stmtTable tbody tr').forEach(tr => { stmt.rows[Number(tr.dataset.i)].use = want; });
+    renderStatementReview();
+    return;
+  }
+  const tr = t.closest('tr[data-i]');
+  if (!tr) return;
+  if (e.type === 'input' && !t.classList.contains('st-desc')) return;
+  const r = stmt.rows[Number(tr.dataset.i)];
+  if (t.classList.contains('st-use')) { r.use = t.checked; renderStatementReview(); }
+  else if (t.classList.contains('st-desc')) { r.desc = t.value; }
+  else if (t.classList.contains('st-remember')) { r.remember = t.checked; }
+  else if (t.classList.contains('st-type')) {
+    r.type = t.value;
+    if (e.type === 'change') renderStatementReview();
+  } else if (t.classList.contains('st-cat')) {
+    r.category = t.value; r.source = 'manual'; r.detail = '';
+    // Same merchant elsewhere in this file gets the same category, unless you
+    // already chose one for it or a vendor rule decided it.
+    if (r.key && r.category) stmt.rows.forEach(o => {
+      if (o !== r && o.key === r.key && o.source !== 'manual' && o.source !== 'rule' && (o.type === 'expense' || o.type === 'refund')) {
+        o.category = r.category; o.source = 'same'; o.detail = 'same merchant as a row you set';
+      }
+    });
+    renderStatementReview();
+  }
+}
+
+function insertStatementRows(){
+  const chosen = stmt.rows.filter(r => r.use);
+  if (!chosen.length) return;
+  const missing = chosen.filter(stmtNeedsCategory);
+  if (missing.length) {
+    if (!confirm(`${missing.length} selected row(s) have no category. Put them in “Misc Expenses”? (Cancel to go back and choose.)`)) {
+      stmt.filter = 'need'; renderStatementReview(); return;
+    }
+  }
+  const method = stmt.method.trim();
+  const notes = `Statement import · ${stmt.fileName}`;
+  const txs = chosen.map(r => {
+    const base = { date: r.date, description: (r.desc || '').trim() || r.raw, method, notes,
+                   fingerprint: r.fp, bankDesc: r.raw, source: 'statement', bucketOverride: null };
+    if (r.type === 'income') return { ...base, type: 'income', category: 'Income', amount: r.amount };
+    if (r.type === 'cardpayment') return { ...base, type: 'cardpayment', category: 'Card Payment', amount: r.amount };
+    const category = r.category || 'Misc Expenses';
+    return { ...base, type: 'expense', category, amount: r.type === 'refund' ? -r.amount : r.amount };
+  });
+
+  // New vendor rules from "Always" ticks; pattern is the cleaned merchant name.
+  const newRules = [...vendorRules];
+  chosen.forEach(r => {
+    if (!r.remember || !r.category) return;
+    const pattern = merchantKey(r.raw, 2) || r.desc;
+    if (pattern && !newRules.some(x => x.pattern.toLowerCase() === pattern.toLowerCase())) newRules.push({ pattern, category: r.category });
+  });
+  // Remember this bank's column layout and account for next time.
+  const sig = headerSignature(stmt.sheets[stmt.sheetIdx].rows[stmt.headerRow] || []);
+  const profiles = importProfiles().filter(p => p.sig !== sig);
+  profiles.push({ sig, mapping: stmt.mapping, dateOrder: stmt.dateOrder, spendSign: stmt.spendSign, method });
+  const writes = [{ id: 'importProfiles', data: profiles.slice(-20) }];
+  if (newRules.length !== vendorRules.length) writes.push({ id: 'vendorRules', data: newRules });
+  settingsSetMany(writes);
+
+  Promise.resolve(adapter.transactions.addMany(txs)).then(() => {
+    document.getElementById('stmtOverlay').classList.add('hidden');
+    alert(`Added ${txs.length} transaction(s) from ${stmt.fileName}.`);
+  }).catch(err => alert('Import failed: ' + err.message));
+}
+
 // ---------- Live prices ----------
 
 async function refreshPrices(manual){
@@ -1700,6 +1987,19 @@ function wireEventListeners(){
     showScanCandidates(cands);
   });
   document.getElementById('scanInsertBtn').addEventListener('click', insertScanCandidates);
+
+  // Statement import modal
+  document.getElementById('stmtBtn').addEventListener('click', openStatementImport);
+  document.getElementById('stmtCancelBtn').addEventListener('click', () => document.getElementById('stmtOverlay').classList.add('hidden'));
+  document.getElementById('stmtFile').addEventListener('change', e => { if (e.target.files[0]) loadStatementFile(e.target.files[0]); });
+  document.getElementById('stmtMap').addEventListener('change', onStatementMappingChange);
+  document.getElementById('stmtTable').addEventListener('change', onStatementTableEvent);
+  document.getElementById('stmtTable').addEventListener('input', onStatementTableEvent);
+  document.getElementById('stmtSummary').addEventListener('click', e => {
+    const b = e.target.closest('button[data-f]');
+    if (b) { stmt.filter = b.dataset.f; renderStatementReview(); }
+  });
+  document.getElementById('stmtInsertBtn').addEventListener('click', insertStatementRows);
 
   // Bulk actions
   document.getElementById('bulkApplyBucket').addEventListener('click', () => {

@@ -111,6 +111,7 @@
     <div style="margin-bottom:16px; display:flex; gap:8px; flex-wrap:wrap;">
       <button id="addBtn" class="btn-primary"><svg class="icon"><use href="#icon-plus"></use></svg> Add Transaction</button>
       <button id="scanBtn" class="btn-secondary"><svg class="icon"><use href="#icon-camera"></use></svg> Scan SMS</button>
+      <button id="stmtBtn" class="btn-secondary"><svg class="icon"><use href="#icon-upload"></use></svg> Import Statement</button>
     </div>
 
     <section class="summary-cards">
@@ -473,6 +474,24 @@
     <div class="modal-actions">
       <button type="button" id="scanCancelBtn">Close</button>
       <button type="button" id="scanInsertBtn" class="btn-primary hidden">Add selected</button>
+    </div>
+  </div>
+</div>
+
+<div id="stmtOverlay" class="modal-overlay hidden">
+  <div class="modal stmt-modal">
+    <h3>Import bank statement</h3>
+    <p class="hint-block">Upload the Excel or CSV export from your bank or card. Check the columns, review the suggested categories, then add. Categories come from your own rules and past entries, then a list of common UAE merchants. Rows you've already imported are skipped.</p>
+    <input type="file" id="stmtFile" accept=".xlsx,.xls,.csv,.txt,.tsv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv">
+    <div id="stmtProgress" class="hint-block"></div>
+    <div id="stmtMap" class="hidden"></div>
+    <div id="stmtReview" class="hidden">
+      <div id="stmtSummary"></div>
+      <div class="stmt-table-wrap"><table id="stmtTable" class="stmt-table"></table></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="stmtCancelBtn">Close</button>
+      <button type="button" id="stmtInsertBtn" class="btn-primary hidden">Add selected</button>
     </div>
   </div>
 </div>
