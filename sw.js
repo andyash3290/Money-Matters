@@ -1,4 +1,4 @@
-const CACHE_NAME = 'expense-dashboard-v9';
+const CACHE_NAME = 'expense-dashboard-v10';
 const SHELL_FILES = [
   './index.html',
   './styles.css',
@@ -17,7 +17,9 @@ const SHELL_FILES = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_FILES))
+    // cache:'reload' skips the browser's HTTP cache, so a new version never
+    // gets stored with an old copy of a script.
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_FILES.map((u) => new Request(u, { cache: 'reload' }))))
   );
   self.skipWaiting();
 });
@@ -36,32 +38,20 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return; // let Firebase/CDN requests pass through to the network untouched
 
-  // HTML pages are network-first, so a fresh upload always wins.
-  // The cached copy is only used when the network is unavailable.
-  const isPage = event.request.mode === 'navigate' || /\.html?$/i.test(url.pathname);
-  if (isPage) {
-    event.respondWith(
-      fetch(event.request).then((resp) => {
-        if (resp.ok) {
-          const copy = resp.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-        }
-        return resp;
-      }).catch(() => caches.match(event.request))
-    );
-    return;
-  }
-
+  // Everything is network-first: the page and its scripts must come from the
+  // same version, or a new button can appear with no code behind it. The
+  // cache is only used when offline.
+  // no-cache still uses the browser's copy, but checks with the server first
+  // (a cheap "not modified" when nothing changed). Navigations can't take
+  // options, and the browser already checks pages.
+  const req = event.request.mode === 'navigate' ? event.request : new Request(event.request.url, { cache: 'no-cache' });
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const network = fetch(event.request).then((resp) => {
-        if (resp.ok) {
-          const copy = resp.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-        }
-        return resp;
-      }).catch(() => cached);
-      return cached || network;
-    })
+    fetch(req).then((resp) => {
+      if (resp.ok) {
+        const copy = resp.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+      }
+      return resp;
+    }).catch(() => caches.match(event.request))
   );
 });
