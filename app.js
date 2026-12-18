@@ -198,7 +198,8 @@ function tableTransactions(){
   }
   if (f.type) list = list.filter(t => t.type === f.type);
   if (f.category) list = list.filter(t => t.category === f.category);
-  if (f.method) list = list.filter(t => t.method === f.method);
+  if (f.method === '__none__') list = list.filter(t => !(t.method || '').trim());
+  else if (f.method) list = list.filter(t => t.method === f.method);
   if (f.person) list = list.filter(t => effectivePerson(t, budgetConfig) === f.person);
   list = list.slice().sort((a,b) => {
     let av = a[sortState.col], bv = b[sortState.col];
@@ -412,6 +413,11 @@ function updateBulkBar(){
   const bar = document.getElementById('bulkBar');
   bar.classList.toggle('hidden', selectedIds.size === 0);
   document.getElementById('bulkCount').textContent = `${selectedIds.size} selected`;
+  // The header checkbox only covers the current page; offer every row the filters match.
+  const matching = tableTransactions();
+  const selAll = document.getElementById('bulkSelectAll');
+  selAll.textContent = `Select all ${matching.length} matching`;
+  selAll.classList.toggle('hidden', matching.length <= selectedIds.size || matching.every(t => selectedIds.has(t.id)));
   const spendables = budgetConfig.buckets.filter(b => !['unmapped'].includes(b.id));
   document.getElementById('bulkBucket').innerHTML = spendables.map(b => `<option value="${b.id}">${escapeHtml(b.label)}</option>`).join('');
   document.getElementById('bulkCategory').innerHTML = allExpenseCategories().map(c => `<option value="${escapeAttr(c)}">${escapeHtml(c)}</option>`).join('');
@@ -429,7 +435,7 @@ function refreshOptionLists(){
   const cats = [...new Set(transactions.map(t => t.category))].sort();
   const methods = [...new Set(transactions.map(t => t.method).filter(Boolean))].sort();
   document.getElementById('filterCategory').innerHTML = '<option value="">All Categories</option>' + cats.map(c => `<option value="${escapeAttr(c)}">${escapeHtml(c)}</option>`).join('');
-  document.getElementById('filterMethod').innerHTML = '<option value="">All Methods</option>' + methods.map(m => `<option value="${escapeAttr(m)}">${escapeHtml(m)}</option>`).join('');
+  document.getElementById('filterMethod').innerHTML = '<option value="">All Methods</option><option value="__none__">(No method)</option>' + methods.map(m => `<option value="${escapeAttr(m)}">${escapeHtml(m)}</option>`).join('');
   document.getElementById('methodList').innerHTML = methods.map(m => `<option value="${escapeAttr(m)}">`).join('');
   document.getElementById('filterPerson').innerHTML = '<option value="">All People</option>' + (budgetConfig.people||[]).map(p => `<option value="${p.id}">${escapeHtml(p.label)}</option>`).join('');
   document.getElementById('filterCategory').value = tableFilters.category;
@@ -1668,7 +1674,7 @@ function renderStatementMapping(){
       <label>Dr/Cr column<select data-k="drcr">${colOpts(m.drcr)}</select></label>
       <label>Date format<select data-k="dateOrder"><option value="dmy" ${stmt.dateOrder === 'dmy' ? 'selected' : ''}>Day first (31/12/2026)</option><option value="mdy" ${stmt.dateOrder === 'mdy' ? 'selected' : ''}>Month first (12/31/2026)</option></select></label>
       ${singleAmount && m.drcr < 0 ? `<label>Spending is shown as<select data-k="spendSign"><option value="negative" ${stmt.spendSign === 'negative' ? 'selected' : ''}>Negative amounts</option><option value="positive" ${stmt.spendSign === 'positive' ? 'selected' : ''}>Positive amounts</option></select></label>` : ''}
-      <label>Paid with (account / card)<input type="text" list="stmtMethodList" data-k="method" value="${escapeAttr(stmt.method)}" placeholder="e.g. RAK Bank CC"><datalist id="stmtMethodList">${methods.map(x => `<option value="${escapeAttr(x)}">`).join('')}</datalist></label>
+      <label>Paid with (account / card)<input type="text" list="stmtMethodList" data-k="method" value="${escapeAttr(stmt.method)}" placeholder="Type or pick a card / account"><datalist id="stmtMethodList">${methods.map(x => `<option value="${escapeAttr(x)}">`).join('')}</datalist></label>
     </div>`;
   document.getElementById('stmtMap').classList.remove('hidden');
 }
@@ -1846,7 +1852,14 @@ function insertStatementRows(){
       stmt.filter = 'need'; renderStatementReview(); return;
     }
   }
-  const method = stmt.method.trim();
+  // Read the box directly: a typed value only reaches stmt.method on blur.
+  const methodInput = document.querySelector('#stmtMap [data-k=method]');
+  const method = (methodInput ? methodInput.value : stmt.method).trim();
+  stmt.method = method;
+  if (!method && !confirm('“Paid with” is empty, so these transactions will have no payment method. Add them anyway? (Cancel to fill it in.)')) {
+    if (methodInput) { methodInput.focus(); methodInput.classList.add('need'); }
+    return;
+  }
   const notes = `Statement import · ${stmt.fileName}`;
   const txs = chosen.map(r => {
     const base = { date: r.date, description: (r.desc || '').trim() || r.raw, method, notes,
@@ -2027,6 +2040,17 @@ function wireEventListeners(){
     const allOne = rows.length > 0 && rows.every(t => t.oneOff);
     rows.forEach(t => adapter.transactions.update(t.id, { oneOff: allOne ? null : true }));
     selectedIds.clear(); updateBulkBar();
+  });
+  document.getElementById('bulkSelectAll').addEventListener('click', () => {
+    tableTransactions().forEach(t => selectedIds.add(t.id));
+    renderTable(); updateBulkBar();
+  });
+  document.getElementById('bulkApplyMethod').addEventListener('click', () => {
+    const m = document.getElementById('bulkMethod').value.trim();
+    if (!m) { document.getElementById('bulkMethod').focus(); return; }
+    if (!confirm(`Set payment method to “${m}” on ${selectedIds.size} transaction(s)?`)) return;
+    selectedIds.forEach(id => adapter.transactions.update(id, { method: m }));
+    selectedIds.clear(); document.getElementById('bulkMethod').value = ''; renderTable(); updateBulkBar();
   });
   document.getElementById('bulkCancel').addEventListener('click', () => { selectedIds.clear(); renderTable(); updateBulkBar(); });
 

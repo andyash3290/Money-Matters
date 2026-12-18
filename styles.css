@@ -250,7 +250,7 @@ td.amount{font-feature-settings:"tnum"; font-variant-numeric:tabular-nums; font-
 .chk-col{width:30px;}
 .chk-col input{accent-color:var(--primary);}
 .bulk-bar{display:flex; align-items:center; gap:8px; flex-wrap:wrap; background:rgba(99,102,241,0.1); border:1px solid var(--primary); border-radius:12px; padding:9px 13px; margin-bottom:12px; font-size:12.5px; font-weight:600;}
-.bulk-bar select{padding:6px 9px; border-radius:8px; border:1px solid var(--border); background:var(--card-bg); color:var(--text); font-size:12.5px;}
+.bulk-bar select, .bulk-bar input{padding:6px 9px; border-radius:8px; border:1px solid var(--border); background:var(--card-bg); color:var(--text); font-size:12.5px;}
 .bulk-bar button{padding:6px 11px; border-radius:8px; border:1px solid var(--border); background:var(--card-bg); color:var(--text); font-size:12px; font-weight:600;}
 .bulk-bar button:hover{border-color:var(--primary); color:var(--primary);}
 .ovr-badge{display:inline-flex; margin-left:5px; color:var(--primary); vertical-align:-2px;}
@@ -290,6 +290,7 @@ td.amount{font-feature-settings:"tnum"; font-variant-numeric:tabular-nums; font-
 .stmt-map-grid{display:grid; grid-template-columns:repeat(auto-fill, minmax(190px, 1fr)); gap:10px; margin:12px 0; font-size:12px;}
 .stmt-map-grid label{color:var(--text-soft); font-weight:600;}
 .stmt-map-grid input, .stmt-map-grid select, .stmt-table input[type=text], .stmt-table select{width:100%; padding:6px 9px; margin-top:3px; border-radius:8px; border:1px solid var(--border); background:var(--bg-soft); color:var(--text); font-size:12.5px;}
+.stmt-map-grid input.need{border-color:#f59e0b; box-shadow:0 0 0 2px rgba(245,158,11,0.25);}
 .stmt-stats{display:flex; flex-wrap:wrap; gap:6px 16px; font-size:13px; margin:12px 0 8px;}
 .stmt-stats .warn{color:#f59e0b;}
 .stmt-filters{display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px;}
