@@ -15,6 +15,8 @@ export function proxied(target, proxyTemplate){
 export async function fetchQuote(symbol, proxyTemplate){
   const target = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=5d&interval=1d`;
   const resp = await fetch(proxied(target, proxyTemplate), { signal: AbortSignal.timeout(15000) });
+  if (resp.status === 401 || resp.status === 403) throw new Error(`the price relay refused the request (${resp.status}) — it may now need an API key; change "Price proxy URL" in Budget settings`);
+  if (resp.status === 429) throw new Error('Yahoo is rate-limiting requests — try again in a few minutes');
   if (!resp.ok) throw new Error(`price source returned ${resp.status}`);
   const j = await resp.json();
   const meta = j?.chart?.result?.[0]?.meta;
@@ -29,7 +31,7 @@ export async function fxToAED(ccy, proxyTemplate){
   if (c === 'AED') return 1;
   if (c === 'USD') return USD_AED;
   if (fxCache.has(c)) return fxCache.get(c);
-  const resp = await fetch(`https://api.frankfurter.app/latest?from=${encodeURIComponent(c)}&to=USD`, { signal: AbortSignal.timeout(15000) });
+  const resp = await fetch(`https://api.frankfurter.dev/v1/latest?from=${encodeURIComponent(c)}&to=USD`, { signal: AbortSignal.timeout(15000) });
   if (!resp.ok) throw new Error(`FX lookup failed for ${c}`);
   const j = await resp.json();
   const usd = j?.rates?.USD;

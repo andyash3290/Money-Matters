@@ -121,6 +121,13 @@ function allExpenseCategories(){
 }
 function sleeveCategories(){ return budgetConfig.savingsSleeves.map(s => s.label); }
 
+// When a transaction was entered. Newer entries carry createdAt; older local
+// ones have the time in their id ("id1734512345678…"); anything else sorts as oldest.
+function addedAt(t){
+  if (t.createdAt) return Number(t.createdAt) || 0;
+  const m = /^id(\d{13})/.exec(t.id || '');
+  return m ? Number(m[1]) : 0;
+}
 function escapeHtml(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function escapeAttr(s){ return escapeHtml(s); }
 function colorFor(name){
@@ -206,6 +213,11 @@ function tableTransactions(){
     if (sortState.col === 'amount') { av = Number(av); bv = Number(bv); }
     if (av < bv) return sortState.dir === 'asc' ? -1 : 1;
     if (av > bv) return sortState.dir === 'asc' ? 1 : -1;
+    // Same day: newest entry first (oldest first when sorted ascending).
+    if (sortState.col === 'date') {
+      const d = addedAt(a) - addedAt(b);
+      if (d) return sortState.dir === 'asc' ? d : -d;
+    }
     return 0;
   });
   return list;
